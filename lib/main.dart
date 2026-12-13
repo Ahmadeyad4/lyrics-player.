@@ -452,6 +452,9 @@ class Ctrl {
   static final repeat = ValueNotifier<int>(1);
 
   static final fontScale = ValueNotifier<double>(1.0);
+
+  /// إظهار اسم المجلد تحت كل أغنية في قائمة كل الأغاني
+  static final showFolder = ValueNotifier<bool>(true);
   static final speed = ValueNotifier<double>(1.0);
   static final sleepEnd = ValueNotifier<DateTime?>(null);
   static final sleepAfterSong = ValueNotifier<bool>(false);
@@ -467,6 +470,7 @@ class Ctrl {
     shuffle.value = (await Db.getKv('shuffle')) == '1';
     repeat.value = int.tryParse(await Db.getKv('repeat') ?? '') ?? 1;
     fontScale.value = double.tryParse(await Db.getKv('font_scale') ?? '') ?? 1.0;
+    showFolder.value = (await Db.getKv('show_folder')) != '0';
   }
 
   static void init() {
@@ -501,6 +505,8 @@ class Ctrl {
     repeat.addListener(() => Db.setKv('repeat', '${repeat.value}'));
     fontScale.addListener(
         () => Db.setKv('font_scale', fontScale.value.toStringAsFixed(2)));
+    showFolder.addListener(
+        () => Db.setKv('show_folder', showFolder.value ? '1' : '0'));
   }
 
   static void _savePos(Duration p) {
@@ -1258,6 +1264,18 @@ Future<void> showSongMenu(BuildContext context, SongModel s,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontWeight: FontWeight.bold)),
+          subtitle: Row(children: [
+            const Icon(Icons.folder_outlined, size: 14, color: saffron),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                  _dirOf(s).replaceFirst('/storage/emulated/0', 'الذاكرة'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textDirection: TextDirection.ltr,
+                  style: const TextStyle(color: muted, fontSize: 12)),
+            ),
+          ]),
         ),
         ListTile(
           leading: Icon(isFav ? Icons.favorite_border : Icons.favorite),
@@ -1539,6 +1557,9 @@ class SongTile extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback? onLong;
 
+  /// اسم المجلد (يظهر تحت اسم الفنان). null = ما يظهر
+  final String? folder;
+
   /// null = وضع عادي، true/false = وضع التحديد
   final bool? selected;
   const SongTile({
@@ -1549,6 +1570,7 @@ class SongTile extends StatelessWidget {
     this.isFav = false,
     this.onLong,
     this.selected,
+    this.folder,
   });
 
   @override
@@ -1558,12 +1580,30 @@ class SongTile extends StatelessWidget {
     return ListTile(
       tileColor: sel == true ? saffron.withOpacity(0.12) : null,
       title: Text(song.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: artist.isEmpty
+      subtitle: (artist.isEmpty && (folder == null || folder!.isEmpty))
           ? null
-          : Text(artist,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: muted)),
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (artist.isNotEmpty)
+                  Text(artist,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: muted)),
+                if (folder != null && folder!.isNotEmpty)
+                  Row(children: [
+                    const Icon(Icons.folder_outlined, size: 13, color: saffron),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(folder!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: saffron, fontSize: 12)),
+                    ),
+                  ]),
+              ],
+            ),
       leading: Cover(song.id),
       trailing: sel != null
           ? Icon(sel ? Icons.check_circle : Icons.radio_button_unchecked,
@@ -3911,7 +3951,7 @@ class _HomeState extends State<Home> {
     }
 
     final settings = <String, String>{};
-    for (final k in ['sort', 'shuffle', 'repeat', 'font_scale', 'player_page']) {
+    for (final k in ['sort', 'shuffle', 'repeat', 'font_scale', 'player_page', 'show_folder']) {
       final v = await Db.getKv(k);
       if (v != null) settings[k] = v;
     }
@@ -4048,7 +4088,7 @@ class _HomeState extends State<Home> {
 
       final st = data['settings'];
       if (st is Map) {
-        for (final k in ['sort', 'shuffle', 'repeat', 'font_scale', 'player_page']) {
+        for (final k in ['sort', 'shuffle', 'repeat', 'font_scale', 'player_page', 'show_folder']) {
           final v = st[k];
           if (v is String) await Db.setKv(k, v);
         }
@@ -4242,11 +4282,14 @@ class _HomeState extends State<Home> {
       body = TabBarView(children: [
         shown.isEmpty
             ? const Center(child: Text('ماكو نتائج'))
-            : ListView.builder(
+            : ValueListenableBuilder<bool>(
+                valueListenable: Ctrl.showFolder,
+                builder: (c, showF, _) => ListView.builder(
                 padding: listBottomPad(context),
                 itemCount: shown.length,
                 itemBuilder: (c, i) => SongTile(
                   song: shown[i],
+                  folder: showF ? _lastSeg(_dirOf(shown[i])) : null,
                   hasLyrics: withLyrics.contains(shown[i].id),
                   isFav: favs.contains(shown[i].id),
                   selected: selecting ? sel.contains(shown[i].id) : null,
@@ -4270,7 +4313,7 @@ class _HomeState extends State<Home> {
                     }
                   },
                 ),
-              ),
+              )),
         _groupsTab(_groupBy(shown, _artistOf), Icons.person, art: true),
         _groupsTab(_groupBy(shown, _albumOf), Icons.album, art: true),
         _groupsTab(
@@ -4347,6 +4390,9 @@ class _HomeState extends State<Home> {
                   case 'hidden':
                     _showHidden();
                     break;
+                  case 'folderlabel':
+                    Ctrl.showFolder.value = !Ctrl.showFolder.value;
+                    break;
                   case 'export':
                     _export();
                     break;
@@ -4359,15 +4405,20 @@ class _HomeState extends State<Home> {
                     break;
                 }
               },
-              itemBuilder: (c) => const [
-                PopupMenuItem(value: 'sort', child: Text('ترتيب الأغاني')),
-                PopupMenuItem(value: 'hidden', child: Text('الأغاني المخفية')),
+              itemBuilder: (c) => [
+                const PopupMenuItem(value: 'sort', child: Text('ترتيب الأغاني')),
                 PopupMenuItem(
+                    value: 'folderlabel',
+                    child: Text(Ctrl.showFolder.value
+                        ? 'إخفاء اسم المجلد تحت الأغاني'
+                        : 'إظهار اسم المجلد تحت الأغاني')),
+                const PopupMenuItem(value: 'hidden', child: Text('الأغاني المخفية')),
+                const PopupMenuItem(
                     value: 'bulk', child: Text('سحب كلمات الأغاني الناقصة')),
-                PopupMenuItem(
+                const PopupMenuItem(
                     value: 'export', child: Text('نسخة احتياطية كاملة (تصدير)')),
-                PopupMenuItem(value: 'import', child: Text('استيراد نسخة احتياطية')),
-                PopupMenuItem(value: 'update', child: Text('تحديث التطبيق')),
+                const PopupMenuItem(value: 'import', child: Text('استيراد نسخة احتياطية')),
+                const PopupMenuItem(value: 'update', child: Text('تحديث التطبيق')),
               ],
             ),
           ],
