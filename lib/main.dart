@@ -1921,18 +1921,46 @@ class UpdateService {
     if (r.statusCode != 200) {
       throw Exception('تعذّر الاتصال بالسيرفر (${r.statusCode})');
     }
-    final j = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
-    final tag = (j['tag_name'] ?? '').toString();
-    final build = codeFromTag(tag);
-    Map? apk;
-    for (final a in (j['assets'] as List? ?? const [])) {
-      final m = a as Map;
-      if ((m['name'] ?? '').toString().toLowerCase().endsWith('.apk')) {
-        apk = m;
-        break;
+    var j = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+    Map? findApk(Map<String, dynamic> rel) {
+      for (final a in (rel['assets'] as List? ?? const [])) {
+        final m = a as Map;
+        if ((m['name'] ?? '').toString().toLowerCase().endsWith('.apk')) {
+          return m;
+        }
+      }
+      return null;
+    }
+
+    var apk = findApk(j);
+    if (apk == null) {
+      // آخر إصدار ما فيه APK (يمكن البناء ما خلص أو فشل): ندور بالإصدارات الأقدم
+      final lastTag = (j['tag_name'] ?? '').toString();
+      try {
+        final r2 = await http.get(
+          Uri.parse('https://api.github.com/repos/$_ghRepo/releases?per_page=15'),
+          headers: {'Accept': 'application/vnd.github+json'},
+        ).timeout(const Duration(seconds: 15));
+        if (r2.statusCode == 200) {
+          for (final x in jsonDecode(utf8.decode(r2.bodyBytes)) as List) {
+            final rel = x as Map<String, dynamic>;
+            if (rel['draft'] == true || rel['prerelease'] == true) continue;
+            final a = findApk(rel);
+            if (a != null) {
+              j = rel;
+              apk = a;
+              break;
+            }
+          }
+        }
+      } catch (_) {}
+      if (apk == null) {
+        throw Exception(
+            'الإصدار $lastTag ما فيه ملف APK. افتح Releases بـ GitHub وتأكد أن app-release.apk موجود');
       }
     }
-    if (apk == null) throw Exception('ما لقيت ملف APK بهذا الإصدار');
+    final tag = (j['tag_name'] ?? '').toString();
+    final build = codeFromTag(tag);
     return UpdateInfo(
       tag,
       build,
